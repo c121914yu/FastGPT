@@ -2,7 +2,8 @@ import { setCron } from '@fastgpt/service/common/system/cron';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { clearTmpUploadFiles } from '@fastgpt/service/common/file/utils';
-import { checkInvalidDatasetData, checkInvalidVector } from './cronTask';
+import { processVectorTasks } from '@fastgpt/service/core/dataset/vectorTask/service';
+import { checkInvalidDatasetData } from './cronTask';
 import { checkTimerLock } from '@fastgpt/service/common/system/timerLock/utils';
 import { timerLockService } from '@fastgpt/service/common/system/timerLock/service';
 import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
@@ -54,17 +55,8 @@ const clearInvalidDataCron = () => {
   });
 
   setCron({
-    time: '30 */1 * * *',
-    cb: async () => {
-      if (
-        await checkTimerLock({
-          timerId: TimerIdEnum.checkInvalidVector,
-          lockMinuted: 59
-        })
-      ) {
-        checkInvalidVector(addHours(new Date(), -6), addHours(new Date(), -2));
-      }
-    }
+    time: '*/1 * * * *',
+    cb: processVectorTasks
   });
 };
 

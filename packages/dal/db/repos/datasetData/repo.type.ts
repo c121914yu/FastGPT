@@ -819,13 +819,20 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<boolean>;
 
-  existsByVectorId: (
-    params: {
-      teamId: string;
-      datasetId: string;
-      vectorId: string;
-    } & DbReadOptions
-  ) => Promise<boolean>;
+  listReferencedVectorIds: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    vectorIds: string[];
+  }) => Promise<string[]>;
+  listVectorTargets: (params: {
+    dataId?: string;
+    teamId: string;
+    datasetIds: readonly string[];
+    collectionIds?: readonly string[];
+    afterId?: string;
+    tx: DbSession;
+  }) => Promise<{ _id: string; datasetId: string; collectionId: string; vectorIds: string[] }[]>;
 
   existsBySynonymVersionNotEqual: (
     params: {
@@ -1063,6 +1070,7 @@ export type DatasetDataRepository = {
       metadata?: Record<string, unknown>;
       imageDescMap?: Record<string, string>;
       history?: readonly DatasetDataHistoryWriteInput[];
+      expectedVectorIds?: readonly string[];
       expectedUpdateTime?: Date | null;
       expectedIndexStatus?: string;
       expectedIndexErrorMode?: 'error' | 'notError';
@@ -1075,6 +1083,7 @@ export type DatasetDataRepository = {
   updateRebuiltIndexes: (
     params: {
       id: string;
+      expectedVectorIds?: readonly string[];
       expectedUpdateTime: Date | null;
       indexes: readonly DatasetDataIndexItemWriteInput[];
       updateTime?: Date;
@@ -1091,6 +1100,7 @@ export type DatasetDataRepository = {
       history?: readonly DatasetDataHistoryWriteInput[];
       replaceAllIndexes: boolean;
       nextIndexes: readonly DatasetDataIndexItemWriteInput[];
+      expectedVectorIds?: readonly string[];
       expectedUpdateTime?: Date | null;
       expectedIndexStatus?: string;
       requireIndexError?: boolean;

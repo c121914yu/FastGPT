@@ -13,7 +13,7 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { delCollectionRelatedSource } from './collection/controller';
 import { deleteCollectionPermissions } from '../../support/permission/collection/controller';
 import { datasetQaTrainingService } from './training/qaService';
-import { deleteDatasetDataVector } from '../../common/vectorDB/controller';
+import { scheduleScopeVectorDeletion } from './vectorTask/service';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { datasetSynonymService, invalidateDatasetSynonymMatcherCache } from './synonym/service';
@@ -251,6 +251,7 @@ export async function delDatasetRelevantData(
 
   // 与旧资源快照同事务删除，避免重试时数据已被事务外删除而丢失 imageId 清理范围。
   for (const datasetId of normalizedDatasetIds) {
+    await scheduleScopeVectorDeletion({ teamId: normalizedTeamId, datasetIds: [datasetId], tx });
     await datasetDataRepo.deleteByScope({
       scope: {
         teamId: normalizedTeamId,
@@ -266,15 +267,6 @@ export async function delDatasetRelevantData(
   // Delete collection permission snapshots in the same transaction.
   const collectionIds = collections.map((item) => String(item._id));
   await deleteCollectionPermissions({ teamId, collectionIds, tx });
-  // 仅整库删除可以按 datasetId 回收。分块重建保留库 ID，不能删除提交后新导入的数据。
-  tx.afterCommit(async () => {
-    if (deleteDataset) {
-      await deleteDatasetDataVector({ teamId, datasetIds });
-    } else if (collectionIds.length) {
-      await deleteDatasetDataVector({ teamId, datasetIds, collectionIds });
-    }
-  });
-
   // 在同一事务内批量登记 S3 立即删除 Outbox，提交后经 afterCommit 精准冲刷，避免事务外直投队列丢任务。
   if (cleanupTargets.prefixes.length > 0) {
     await scheduleS3Deletion({

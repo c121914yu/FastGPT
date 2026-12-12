@@ -1,7 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
-import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import {
+  DatasetDataIndexStageEnum,
+  DatasetDataIndexTypeEnum
+} from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -102,6 +105,7 @@ it('rolls back collection, QA source and pending chunk deletion together', async
   const chunk = await insertDatasetDataDoc({
     ...scope,
     q: 'Pending index chunk',
+    indexes: [{ type: DatasetDataIndexTypeEnum.default, text: 'old', dataId: '123' }],
     indexStatus: DatasetDataIndexStageEnum.index
   });
   const datasets = [{ _id: datasetId, teamId }];
@@ -125,8 +129,9 @@ it('rolls back collection, QA source and pending chunk deletion together', async
   await runInTransaction((tx) => delDatasetRelevantData({ datasets, tx }));
   expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith({
     teamId,
-    datasetIds: [datasetId],
-    collectionIds: [collection._id]
+    datasetId,
+    collectionId: collection._id,
+    idList: ['123']
   });
 
   expect(await injectRepo(DatasetCollectionRepoToken).existsById({ id: collection._id })).toBe(
@@ -163,6 +168,25 @@ it('rolls back collection images without dispatching vector deletion', async () 
     true
   );
   expect(mockVectorDelete).not.toHaveBeenCalled();
+});
+
+it('does not coerce malformed collection metadata into an image deletion key', async () => {
+  const { collection, scope } = await createDatasetCollectionFixture();
+  const images = connectionMongo.connection.collection('images');
+  const image = await images.insertOne({
+    teamId: new Types.ObjectId(scope.teamId),
+    metadata: { relatedId: '42' },
+    binary: Buffer.from('keep')
+  });
+  await runInTransaction((tx) =>
+    delCollection({
+      tx,
+      delImg: true,
+      delFile: false,
+      collections: [{ ...collection, metadata: { relatedImgId: 42 } }]
+    })
+  );
+  expect(await images.countDocuments({ _id: image.insertedId })).toBe(1);
 });
 
 describe('delDatasetRelevantData synonym retention', () => {

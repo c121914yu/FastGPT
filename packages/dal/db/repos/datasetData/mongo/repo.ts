@@ -426,6 +426,14 @@ const buildChatTimeWindowFilter = ({
   ]
 });
 
+/* 同一毫秒内也可能先后替换索引。按原顺序比较真实引用，阻止旧快照重新挂回已退出的 ID。 */
+const buildIndexSnapshotFilter = (expectedVectorIds?: readonly string[]) =>
+  expectedVectorIds
+    ? {
+        $expr: { $eq: [{ $ifNull: ['$indexes.dataId', []] }, { $literal: expectedVectorIds }] }
+      }
+    : {};
+
 /** 与基线 Mongoose `{ updateTime: expectedUpdateTime }` 保持 1:1 等价：null 同时匹配字段缺失与显式 null，Date 精确匹配 BSON Date。 */
 const buildExpectedUpdateTimeFilter = (
   expectedUpdateTime: Date | null
@@ -1217,36 +1225,62 @@ export class MongoDatasetDataRepository
     return found !== null;
   }
 
-  async existsByVectorId({
+  /** 只从主库原始引用判断归属，不能把解析失败当作不存在。 */
+  async listReferencedVectorIds({
     teamId,
     datasetId,
-    vectorId,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    vectorId: string;
-  } & DbReadOptions): Promise<boolean> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null || !vectorId) {
-      return false;
-    }
-
-    const found = await this.model
-      .findOne(
+    collectionId,
+    vectorIds
+  }: Parameters<DatasetDataRepository['listReferencedVectorIds']>[0]) {
+    if (!vectorIds.length) return [];
+    const rows = await this.model
+      .find(
         {
-          teamId: teamOid,
-          datasetId: datasetOid,
-          'indexes.dataId': vectorId
+          teamId: this.oid(teamId),
+          datasetId: this.oid(datasetId),
+          collectionId: this.oid(collectionId),
+          'indexes.dataId': { $in: vectorIds }
         },
-        { _id: 1 },
-        readOpts
+        { _id: 0, 'indexes.dataId': 1 },
+        this.readOpts({ forcePrimary: true })
       )
       .lean();
-    return found !== null;
+    return rows.flatMap((row) => row.indexes?.map((i) => i.dataId) ?? []);
+  }
+
+  /** 批量删除前，按与 deleteByScope 相同的事务快照分页保存实际向量 ID。 */
+  async listVectorTargets({
+    dataId,
+    teamId,
+    datasetIds,
+    collectionIds,
+    afterId,
+    tx
+  }: Parameters<DatasetDataRepository['listVectorTargets']>[0]) {
+    const docs = await this.model
+      .find(
+        {
+          teamId: this.oid(teamId),
+          datasetId: { $in: datasetIds.map((id) => this.oid(id)) },
+          ...(collectionIds
+            ? { collectionId: { $in: collectionIds.map((id) => this.oid(id)) } }
+            : {}),
+          ...(dataId ? { _id: this.oid(dataId) } : {}),
+          ...(afterId ? { _id: { $gt: this.oid(afterId) } } : {}),
+          'indexes.dataId': { $exists: true }
+        },
+        { _id: 1, datasetId: 1, collectionId: 1, 'indexes.dataId': 1 },
+        this.readOpts({ tx })
+      )
+      .sort({ _id: 1 })
+      .limit(200)
+      .lean();
+    return docs.map((row) => ({
+      _id: String(row._id),
+      datasetId: String(row.datasetId),
+      collectionId: String(row.collectionId),
+      vectorIds: row.indexes?.map((i) => i.dataId) ?? []
+    }));
   }
 
   async existsBySynonymVersionNotEqual({
@@ -2391,6 +2425,7 @@ export class MongoDatasetDataRepository
     metadata,
     imageDescMap,
     history,
+    expectedVectorIds,
     expectedUpdateTime,
     expectedIndexStatus,
     expectedIndexErrorMode,
@@ -2406,6 +2441,7 @@ export class MongoDatasetDataRepository
     metadata?: Record<string, unknown>;
     imageDescMap?: Record<string, string>;
     history?: readonly DatasetDataHistoryWriteInput[];
+    expectedVectorIds?: readonly string[];
     expectedUpdateTime?: Date | null;
     expectedIndexStatus?: string;
     expectedIndexErrorMode?: 'error' | 'notError';
@@ -2422,6 +2458,7 @@ export class MongoDatasetDataRepository
 
     const filter: FilterQuery<DatasetDataMongoDoc> = {
       _id: idOid,
+      ...buildIndexSnapshotFilter(expectedVectorIds),
       ...(expectedUpdateTime !== undefined
         ? buildExpectedUpdateTimeFilter(expectedUpdateTime)
         : {}),
@@ -2463,6 +2500,7 @@ export class MongoDatasetDataRepository
 
   async updateRebuiltIndexes({
     id,
+    expectedVectorIds,
     expectedUpdateTime,
     indexes,
     updateTime,
@@ -2471,6 +2509,7 @@ export class MongoDatasetDataRepository
     tx
   }: {
     id: string;
+    expectedVectorIds?: readonly string[];
     expectedUpdateTime: Date | null;
     indexes: readonly DatasetDataIndexItemWriteInput[];
     updateTime?: Date;
@@ -2496,7 +2535,11 @@ export class MongoDatasetDataRepository
     };
 
     const res = await this.model.updateOne(
-      { _id: idOid, ...buildExpectedUpdateTimeFilter(expectedUpdateTime) },
+      {
+        _id: idOid,
+        ...buildIndexSnapshotFilter(expectedVectorIds),
+        ...buildExpectedUpdateTimeFilter(expectedUpdateTime)
+      },
       { $set: setPayload, $unset: unsetPayload },
       txOpts
     );
@@ -2510,6 +2553,7 @@ export class MongoDatasetDataRepository
     history,
     replaceAllIndexes,
     nextIndexes,
+    expectedVectorIds,
     expectedUpdateTime,
     expectedIndexStatus,
     requireIndexError = false,
@@ -2524,6 +2568,7 @@ export class MongoDatasetDataRepository
     history?: readonly DatasetDataHistoryWriteInput[];
     replaceAllIndexes: boolean;
     nextIndexes: readonly DatasetDataIndexItemWriteInput[];
+    expectedVectorIds?: readonly string[];
     expectedUpdateTime?: Date | null;
     expectedIndexStatus?: string;
     requireIndexError?: boolean;
@@ -2540,6 +2585,7 @@ export class MongoDatasetDataRepository
 
     const filter: FilterQuery<DatasetDataMongoDoc> = {
       _id: idOid,
+      ...buildIndexSnapshotFilter(expectedVectorIds),
       ...(expectedUpdateTime !== undefined
         ? buildExpectedUpdateTimeFilter(expectedUpdateTime)
         : {}),
