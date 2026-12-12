@@ -1071,7 +1071,10 @@ describe('VectorDB Controller', () => {
       await expect(insertDatasetDataVector(params)).rejects.toThrow('registration failed');
       expect(mockVectorInsert).not.toHaveBeenCalled();
       mockVectorInsert.mockRejectedValueOnce(new Error('lost response'));
-      await expect(insertDatasetDataVector(params)).rejects.toThrow('lost response');
+      await expect(insertDatasetDataVector(params)).rejects.toMatchObject({
+        name: 'VectorInsertOutcomeUnknownError',
+        cause: expect.objectContaining({ message: 'lost response' })
+      });
       expect(mockVectorInsert).toHaveBeenCalledTimes(1);
       expect(mockRedisStringDelete).not.toHaveBeenCalled();
     });

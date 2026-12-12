@@ -1,4 +1,5 @@
 import z from 'zod';
+import { PersistedDateSchema } from '../../parse';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import type { DbSession } from '../../types';
 
@@ -20,7 +21,7 @@ export const VectorIdsSchema = z
 const fields = {
   ...VectorScopeSchema.shape,
   _id: EntityIdSchema,
-  expiredTime: z.date(),
+  expiredTime: PersistedDateSchema,
   leaseToken: EntityIdStringSchema.optional()
 };
 

@@ -6,6 +6,14 @@ import {
 } from '@fastgpt/global/core/dataset/vectorData/constants';
 import { IntSchema } from '@fastgpt/global/common/zod';
 
+/** 已向存储发出不可幂等的请求，无法确认完整回执时只允许显式恢复。 */
+export class VectorInsertOutcomeUnknownError extends Error {
+  constructor(cause: unknown) {
+    super('Vector insert outcome unknown', { cause });
+    this.name = 'VectorInsertOutcomeUnknownError';
+  }
+}
+
 /** SQL 与 Milvus 主键必须是正整数的规范十进制表示，避免隐式转换命中别的行。 */
 export const assertNumericVectorIds = (ids: readonly string[]) => {
   if (

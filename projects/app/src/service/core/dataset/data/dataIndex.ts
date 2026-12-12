@@ -1,3 +1,4 @@
+import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -494,19 +495,6 @@ export class DatasetDataIndexOperation {
   }
 
   /**
-   * 收集应用 patch 后会失效的向量 id。
-   *
-   * update 也需要删除旧向量，因为新向量写入后，patch 中的 dataId 会被替换为新的
-   * 向量 id，再写回 Mongo。
-   */
-  getDeleteVectorIdList(patchResult: DatasetDataIndexPatch[]) {
-    return patchResult
-      .filter((item) => item.type === 'delete' || item.type === 'update')
-      .map((item) => item.index.dataId)
-      .filter(Boolean) as string[];
-  }
-
-  /**
    * 将 patch 转回 Mongo `indexes` 数组结构。
    * delete 项会被过滤掉，create/update/unChange 项会保留下来。
    */
@@ -585,13 +573,13 @@ export class DatasetDataIndexOperation {
         })
       : { tokens: 0, insertIds: [] as string[] };
 
-    if (writingId) await injectRepo(VectorTaskRepoToken).confirmWrite(writingId);
-    if (
-      insertResult.insertIds.length !== vectorInputItems.length ||
-      new Set(insertResult.insertIds).size !== vectorInputItems.length ||
-      insertResult.insertIds.some((id) => typeof id !== 'string' || !/^\S+$/.test(id))
-    )
-      throw new Error('Invalid vector insert receipt');
+    if (writingId) {
+      try {
+        await injectRepo(VectorTaskRepoToken).confirmWrite(writingId);
+      } catch (cause) {
+        throw new VectorInsertOutcomeUnknownError(cause);
+      }
+    }
     const insertedIndexIdMap = new WeakMap<DatasetDataIndexDraft, string>();
     vectorInputItems.forEach(({ item }, index) => {
       const dataId = insertResult.insertIds[index];
@@ -724,23 +712,24 @@ export class DatasetDataIndexOperation {
 
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const synonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
-    const currentData = synonymEnabled
-      ? await datasetDataRepo.findById({ id: String(data.id) })
-      : undefined;
-    if (synonymEnabled && !currentData) {
+    // 鉴权 DTO 会把缺失时间填成纪元时间，写入条件必须来自数据库快照。
+    const currentData = await datasetDataRepo.findRebuildSnapshotById({ id: String(data.id) });
+    if (
+      !currentData ||
+      currentData.teamId !== String(data.teamId) ||
+      currentData.datasetId !== String(data.datasetId) ||
+      currentData.collectionId !== String(data.collectionId)
+    )
       return Promise.reject('Dataset data not found');
-    }
-    const sourceData = currentData
-      ? {
-          id: String(currentData._id),
-          teamId: String(currentData.teamId),
-          datasetId: String(currentData.datasetId),
-          collectionId: String(currentData.collectionId),
-          // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
-          updateTime: currentData.updateTime === undefined ? new Date() : currentData.updateTime,
-          indexes: currentData.indexes
-        }
-      : data;
+    const sourceData = {
+      ...currentData,
+      id: currentData._id,
+      // 启用同义词时保留原水合行为。关闭时，null 同时匹配缺失字段与显式 null。
+      updateTime:
+        synonymEnabled && currentData.updateTime === undefined
+          ? new Date()
+          : (currentData.updateTime ?? null)
+    };
     const targetIndex = indexDataId
       ? sourceData.indexes.find((item) => item.dataId === indexDataId)
       : undefined;

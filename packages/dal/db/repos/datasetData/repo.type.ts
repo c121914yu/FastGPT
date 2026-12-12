@@ -254,7 +254,14 @@ export const DatasetDataRebuildSnapshotReadSchema = DatasetDataBaseReadSchema.pi
     synonymVersion: row.synonymVersion
   })
 }));
-export type DatasetDataRebuildSnapshotDTO = z.infer<typeof DatasetDataRebuildSnapshotReadSchema>;
+// 仅写路径携带原始物理引用，不透传到鉴权、展示和对外接口。
+export type DatasetDataEditSnapshotDTO = DatasetDataDTO & {
+  vectorIds: string[];
+  systemVectorIds: string[];
+};
+export type DatasetDataRebuildSnapshotDTO = z.infer<typeof DatasetDataRebuildSnapshotReadSchema> & {
+  vectorIds: string[];
+};
 
 /** 向量与全文召回结果回表窄读模型（对应 `datasetDataSelectField`）。 */
 export const DatasetDataRecallItemReadSchema = DatasetDataBaseReadSchema.pick({
@@ -681,6 +688,9 @@ export type DatasetDataDeleteScope =
 export type DatasetDataRepository = {
   findById: (params: { id: string } & DbReadOptions) => Promise<DatasetDataDTO | null>;
 
+  findEditSnapshotById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<DatasetDataEditSnapshotDTO | null>;
   findQuoteDetailById: (
     params: { id: string } & DbReadOptions
   ) => Promise<DatasetDataQuoteDetailDTO | null>;
@@ -826,7 +836,6 @@ export type DatasetDataRepository = {
     vectorIds: string[];
   }) => Promise<string[]>;
   listVectorTargets: (params: {
-    dataId?: string;
     teamId: string;
     datasetIds: readonly string[];
     collectionIds?: readonly string[];

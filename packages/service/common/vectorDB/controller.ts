@@ -1,3 +1,4 @@
+import { VectorInsertOutcomeUnknownError } from './type';
 import { getSystemInstanceConfig } from '../system/systemInstanceConfig/runtime';
 import { trackVectorRecallLease } from '../opsPerf/datasetSearch';
 /* vector crud */
@@ -169,7 +170,19 @@ export const insertDatasetDataVector = async ({
   if (vectors.length !== inputs.length) throw new Error('Embedding count mismatch');
   await beforeInsert();
   // 非幂等插入丢失应答时不能盲重试，否则第一次落盘的行会失去登记。
-  const { insertIds } = await Vector.insert({ ...props, vectors });
+  let insertIds: string[];
+  try {
+    ({ insertIds } = await Vector.insert({ ...props, vectors }));
+    if (
+      !Array.isArray(insertIds) ||
+      insertIds.length !== inputs.length ||
+      new Set(insertIds).size !== inputs.length ||
+      insertIds.some((id) => typeof id !== 'string' || !/^\S+$/.test(id))
+    )
+      throw new Error('Invalid vector insert receipt');
+  } catch (cause) {
+    throw new VectorInsertOutcomeUnknownError(cause);
+  }
 
   await invalidateVectorCounts({ teamId: props.teamId, datasetIds: [props.datasetId] });
 

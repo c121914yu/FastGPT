@@ -24,6 +24,7 @@ export class MongoVectorTaskRepository
 
   /** 在向量 I/O 前独立落库，不随业务事务回滚。 */
   async register(scope: VectorScope) {
+    const txOpts = this.txOpts(undefined);
     const now = await this.getServerTime();
     const task = VectorTaskSchema.parse({
       ...VectorScopeSchema.parse(scope),
@@ -31,8 +32,8 @@ export class MongoVectorTaskRepository
       _id: createEntityId(),
       expiredTime: new Date(now.getTime() + WRITE_TIMEOUT)
     });
-    await this.model.create(task);
-    return task._id;
+    const created = await this.createOne({ doc: task, txOpts });
+    return created._id;
   }
 
   /** 独立记录写入已结束。迟到的回执可以终止后续复查，但不能恢复发布权。 */
@@ -51,8 +52,8 @@ export class MongoVectorTaskRepository
     vectorIds,
     tx
   }: Parameters<VectorTaskRepository['publish']>[0]) {
-    const filterScope = VectorScopeSchema.parse(scope);
     const opts = this.txOpts(tx);
+    const filterScope = VectorScopeSchema.parse(scope);
     const chunks = this.chunkBatch([...new Set(vectorIds)], VECTOR_TASK_BATCH_SIZE);
     const tasks = chunks.map((ids, i) =>
       VectorTaskSchema.parse({
@@ -79,7 +80,7 @@ export class MongoVectorTaskRepository
       if (touched !== 1) throw new Error('Vector write registration expired or claimed');
     }
     const extra = writingId ? tasks.slice(1) : tasks;
-    if (extra.length) await this.model.insertMany(extra, opts);
+    if (extra.length) await this.insertChunked({ docs: extra, txOpts: opts });
     return tasks.map((t) => t._id);
   }
 
@@ -97,11 +98,12 @@ export class MongoVectorTaskRepository
   }
 
   async hasPublisher(scope: VectorScope) {
+    const readOpts = this.readOpts({ forcePrimary: true });
     return !!(await this.model
       .findOne(
         { ...VectorScopeSchema.parse(scope), type: 'writing', leaseToken: { $exists: false } },
         { _id: 1 },
-        this.readOpts({ forcePrimary: true })
+        readOpts
       )
       .lean());
   }

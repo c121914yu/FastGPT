@@ -71,6 +71,7 @@ import {
   type DatasetDataQuoteItemDTO,
   type DatasetDataRebuildBatchClaim,
   type DatasetDataRebuildSnapshotDTO,
+  type DatasetDataEditSnapshotDTO,
   type DatasetDataRecallItemDTO,
   type DatasetDataRepository,
   type DatasetDataScopeRefDTO,
@@ -426,13 +427,46 @@ const buildChatTimeWindowFilter = ({
   ]
 });
 
+// 只依赖原始 dataId，不能因为历史条目缺少 text 而漏掉物理引用。保持顺序和重复项供 CAS 比较。
+const validVectorId = /^\S+$/;
+const readVectorIds = (indexes: DatasetDataMongoDoc['indexes'], systemOnly = false) => {
+  if (!Array.isArray(indexes)) return [];
+  return indexes.flatMap((index) => {
+    const id = index?.dataId;
+    if (typeof id !== 'string' || !validVectorId.test(id)) return [];
+    if (systemOnly && !datasetDataSystemIndexTypes.some((type) => type === index.type)) return [];
+    return [id];
+  });
+};
+
 /* 同一毫秒内也可能先后替换索引。按原顺序比较真实引用，阻止旧快照重新挂回已退出的 ID。 */
-const buildIndexSnapshotFilter = (expectedVectorIds?: readonly string[]) =>
-  expectedVectorIds
-    ? {
-        $expr: { $eq: [{ $ifNull: ['$indexes.dataId', []] }, { $literal: expectedVectorIds }] }
-      }
-    : {};
+const buildIndexSnapshotFilter = (expectedVectorIds?: readonly string[], systemOnly = false) => {
+  if (!expectedVectorIds) return {};
+  // 仅改系统索引时，更新管道会合并并发追加的手工索引，两边只比较本次将替换的部分。
+  const validId = {
+    $regexMatch: {
+      input: { $cond: [{ $eq: [{ $type: '$$index.dataId' }, 'string'] }, '$$index.dataId', ''] },
+      regex: validVectorId
+    }
+  };
+  const indexes = {
+    $filter: {
+      input: { $ifNull: ['$indexes', []] },
+      as: 'index',
+      cond: systemOnly
+        ? { $and: [validId, { $in: ['$$index.type', [...datasetDataSystemIndexTypes]] }] }
+        : validId
+    }
+  };
+  return {
+    $expr: {
+      $eq: [
+        { $map: { input: indexes, as: 'index', in: '$$index.dataId' } },
+        { $literal: expectedVectorIds }
+      ]
+    }
+  };
+};
 
 /** 与基线 Mongoose `{ updateTime: expectedUpdateTime }` 保持 1:1 等价：null 同时匹配字段缺失与显式 null，Date 精确匹配 BSON Date。 */
 const buildExpectedUpdateTimeFilter = (
@@ -485,6 +519,27 @@ export class MongoDatasetDataRepository
     return doc !== null ? this.parseRow(doc) : null;
   }
 
+  /** 同一次读取给编辑用的容错 DTO 和物理引用快照，避免二次查询得到不同版本。 */
+  async findEditSnapshotById({
+    id,
+    tx,
+    useReadReplica
+  }: { id: string } & DbReadOptions): Promise<DatasetDataEditSnapshotDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const oid = this.tryOid(id);
+    if (oid === null) return null;
+    const doc = await this.model
+      .findOne({ _id: oid }, DATASET_DATA_FULL_PROJECTION, readOpts)
+      .lean();
+    return doc === null
+      ? null
+      : {
+          ...this.parseRow(doc),
+          vectorIds: readVectorIds(doc.indexes),
+          systemVectorIds: readVectorIds(doc.indexes, true)
+        };
+  }
+
   async findQuoteDetailById({
     id,
     tx,
@@ -512,7 +567,12 @@ export class MongoDatasetDataRepository
     const doc = await this.model
       .findOne({ _id: oid }, DATASET_DATA_REBUILD_SNAPSHOT_PROJECTION, readOpts)
       .lean();
-    return doc !== null ? this.parseRow(doc, DatasetDataRebuildSnapshotReadSchema) : null;
+    return doc !== null
+      ? {
+          ...this.parseRow(doc, DatasetDataRebuildSnapshotReadSchema),
+          vectorIds: readVectorIds(doc.indexes)
+        }
+      : null;
   }
 
   async findRecallItemsByVectorIds({
@@ -1232,6 +1292,7 @@ export class MongoDatasetDataRepository
     collectionId,
     vectorIds
   }: Parameters<DatasetDataRepository['listReferencedVectorIds']>[0]) {
+    const readOpts = this.readOpts({ forcePrimary: true });
     if (!vectorIds.length) return [];
     const rows = await this.model
       .find(
@@ -1242,21 +1303,21 @@ export class MongoDatasetDataRepository
           'indexes.dataId': { $in: vectorIds }
         },
         { _id: 0, 'indexes.dataId': 1 },
-        this.readOpts({ forcePrimary: true })
+        readOpts
       )
       .lean();
-    return rows.flatMap((row) => row.indexes?.map((i) => i.dataId) ?? []);
+    return rows.flatMap((row) => readVectorIds(row.indexes));
   }
 
   /** 批量删除前，按与 deleteByScope 相同的事务快照分页保存实际向量 ID。 */
   async listVectorTargets({
-    dataId,
     teamId,
     datasetIds,
     collectionIds,
     afterId,
     tx
   }: Parameters<DatasetDataRepository['listVectorTargets']>[0]) {
+    const readOpts = this.readOpts({ tx });
     const docs = await this.model
       .find(
         {
@@ -1265,12 +1326,11 @@ export class MongoDatasetDataRepository
           ...(collectionIds
             ? { collectionId: { $in: collectionIds.map((id) => this.oid(id)) } }
             : {}),
-          ...(dataId ? { _id: this.oid(dataId) } : {}),
           ...(afterId ? { _id: { $gt: this.oid(afterId) } } : {}),
           'indexes.dataId': { $exists: true }
         },
         { _id: 1, datasetId: 1, collectionId: 1, 'indexes.dataId': 1 },
-        this.readOpts({ tx })
+        readOpts
       )
       .sort({ _id: 1 })
       .limit(200)
@@ -1279,7 +1339,7 @@ export class MongoDatasetDataRepository
       _id: String(row._id),
       datasetId: String(row.datasetId),
       collectionId: String(row.collectionId),
-      vectorIds: row.indexes?.map((i) => i.dataId) ?? []
+      vectorIds: readVectorIds(row.indexes)
     }));
   }
 
@@ -2585,7 +2645,7 @@ export class MongoDatasetDataRepository
 
     const filter: FilterQuery<DatasetDataMongoDoc> = {
       _id: idOid,
-      ...buildIndexSnapshotFilter(expectedVectorIds),
+      ...buildIndexSnapshotFilter(expectedVectorIds, !replaceAllIndexes),
       ...(expectedUpdateTime !== undefined
         ? buildExpectedUpdateTimeFilter(expectedUpdateTime)
         : {}),

@@ -882,7 +882,6 @@ describe('DatasetDataIndexOperation', () => {
       });
 
       expect(result.map((item) => item.type)).toEqual(['delete', 'unChange', 'update', 'create']);
-      expect(operation.getDeleteVectorIdList(result)).toEqual(['delete_id', 'update_id']);
       expect(operation.getWritablePatchIndexes(result)).toEqual([
         { type: DatasetDataIndexTypeEnum.custom, text: 'keep', dataId: 'keep_id' },
         { type: DatasetDataIndexTypeEnum.custom, text: 'new text', dataId: 'update_id' },
@@ -1660,6 +1659,51 @@ describe('DatasetDataIndexOperation', () => {
         expect(updatedData?.indexes).toEqual([]);
       }
     });
+
+    it.each(['missing', 'null'])(
+      'uses the stored %s timestamp for manual index edits with synonyms off',
+      async (mode) => {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+        const { data, root } = await createData();
+        const setLegacyTime = () =>
+          updateOneDatasetDataDoc(
+            { _id: data._id },
+            mode === 'null' ? { $set: { updateTime: null } } : { $unset: { updateTime: '' } }
+          );
+        const auth = async () =>
+          (
+            await authDatasetData({
+              req: Object.assign(
+                createNextHttpContext({ url: '/api/core/dataset/data/index/create' }).req,
+                { auth: root }
+              ),
+              authToken: true,
+              dataId: String(data._id),
+              per: WritePermissionVal,
+              assertWritable: true
+            })
+          ).datasetData;
+        await setLegacyTime();
+        const created = await createDatasetDataIndex({
+          data: await auth(),
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'created',
+          model: embeddingModel
+        });
+        await setLegacyTime();
+        const replaced = await updateDatasetDataIndex({
+          data: await auth(),
+          indexDataId: created.index.dataId,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'replaced',
+          model: embeddingModel
+        });
+        expect((await findDatasetDataDocById(data._id))?.indexes[0]).toMatchObject({
+          dataId: replaced.index.dataId,
+          text: 'replaced'
+        });
+      }
+    );
 
     it('passes string teamId from authDatasetData into vector insert and delete when synonym is disabled', async () => {
       const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;

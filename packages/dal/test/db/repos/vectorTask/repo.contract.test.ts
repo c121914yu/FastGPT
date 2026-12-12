@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Model } from 'mongoose';
-import { createContractBackends, type ContractBackendContext } from '@fastgpt/dal/testing';
+import { DbConfigurationError } from '../../../../db/errors';
+import {
+  assertPhase1APureOceanBaseFailClosed,
+  runPhase1AHybridVerification,
+  createContractBackends,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { runInTransaction } from '../../../../db/transaction';
 import { getDbRuntime } from '../../../../db/runtime';
@@ -118,3 +124,36 @@ describe.each(createContractBackends({ mongoCollections: [vectorTaskMongoCollect
     });
   }
 );
+
+it('fails closed without a companion Mongo runtime on OceanBase', async () => {
+  await assertPhase1APureOceanBaseFailClosed({
+    invocations: [
+      () => injectRepo(VectorTaskRepoToken).register(scope),
+      () => injectRepo(VectorTaskRepoToken).claim(scope)
+    ],
+    expectedMessagePattern: /OceanBase.*not yet implemented/i
+  });
+});
+it('uses the Mongo transaction for hybrid tasks and rejects a foreign session before validation', async () => {
+  await runPhase1AHybridVerification({
+    collections: [vectorTaskMongoCollection],
+    verify: async ({ foreignOceanBaseSession, getOceanBaseTxCalls }) => {
+      const repo = injectRepo(VectorTaskRepoToken);
+      const writingId = await repo.register(scope);
+      await repo.confirmWrite(writingId);
+      await runInTransaction((tx) => repo.publish({ scope, writingId, vectorIds: ['1'], tx }), {
+        datasource: 'main',
+        repos: [VectorTaskRepoToken]
+      });
+      expect(getOceanBaseTxCalls()).toBe(0);
+      expect(await repo.claim(scope)).toMatchObject({ type: 'deleting', vectorIds: ['1'] });
+      await expect(
+        repo.publish({
+          scope: { ...scope, storeKey: '' },
+          vectorIds: [],
+          tx: foreignOceanBaseSession
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    }
+  });
+});

@@ -313,7 +313,7 @@ export class DatasetDataOperation {
     if (!Array.isArray(indexes)) return Promise.reject('indexes is required');
 
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
-    const mongoData = await datasetDataRepo.findById({ id: String(dataId) });
+    const mongoData = await datasetDataRepo.findEditSnapshotById({ id: String(dataId) });
     if (!mongoData) return Promise.reject('Data not found');
     // Mongoose 文档上的引用字段运行时为 ObjectId，提前归一为 string 避免向下游向量库与缓存透传非字符串。
     const teamId = String(mongoData.teamId);
@@ -357,8 +357,6 @@ export class DatasetDataOperation {
       nextIndexes: indexesWithExistingSystemIds,
       isSameIndex: forceRebuild || isFailed ? () => false : undefined
     });
-    // 先保存旧向量 id；insertVectorForPatch 会原地把 update 项替换成新 dataId。
-    const deleteVectorIdList = this.indexOperation.getDeleteVectorIdList(patchResult);
 
     // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
     const updateTime = mongoData.updateTime === undefined ? new Date() : mongoData.updateTime;
@@ -394,7 +392,7 @@ export class DatasetDataOperation {
                 ]
               }
             : {}),
-          expectedVectorIds: mongoData.indexes.map((index) => index.dataId),
+          expectedVectorIds: mongoData.vectorIds,
           expectedUpdateTime:
             synonymContext || isFailed ? updateTime : (mongoData.updateTime ?? null),
           ...(isFailed || isDocumentTraining ? { expectedIndexStatus: mongoData.indexStatus } : {}),
@@ -426,7 +424,7 @@ export class DatasetDataOperation {
         await publishVectorChange({
           scope: { teamId, datasetId, collectionId },
           writingId,
-          retired: deleteVectorIdList,
+          retired: mongoData.vectorIds,
           retained: newIndexes.map((index) => index.dataId),
           tx
         });
@@ -515,10 +513,7 @@ export class DatasetDataOperation {
       });
     })();
 
-    // 5. 在 patch 回填新 ID 前保存旧引用。
-    const oldVectorIds = this.indexOperation.getDeleteVectorIdList(patchResult);
-
-    // 6. 只为变更项生成向量；索引层会将新 ID 回填到 patch，复用项保持不变。
+    // 5. 只为变更项生成向量；索引层会将新 ID 回填到 patch，复用项保持不变。
     const { tokens, writingId } = await this.indexOperation.insertVectorForPatch({
       patchResult,
       teamId,
@@ -527,7 +522,7 @@ export class DatasetDataOperation {
       transformText: synonymContext?.transformText
     });
 
-    // 7. 汇总最终索引。
+    // 6. 汇总最终索引。
     const indexes = this.indexOperation.getWritablePatchIndexes(patchResult);
     // 只有索引确实变化才算内容更新：差量重建时未受词表影响的索引会被复用，
     // 此时仅推进 synonymVersion，不刷新数据与集合的更新时间。
@@ -538,7 +533,7 @@ export class DatasetDataOperation {
         (item.type === 'create' && !item.skipped)
     );
 
-    // 8. 校验词表和数据快照后，原子提交索引和任务完成状态。
+    // 7. 校验词表和数据快照后，原子提交索引和任务完成状态。
     await this.commitDataWrite({
       commit,
       fn: async (tx) => {
@@ -548,7 +543,7 @@ export class DatasetDataOperation {
 
         const matchedCount = await datasetDataRepo.updateRebuiltIndexes({
           id: mongoData._id,
-          expectedVectorIds: mongoData.indexes.map((index) => index.dataId),
+          expectedVectorIds: mongoData.vectorIds,
           expectedUpdateTime: mongoData.updateTime ?? null,
           indexes,
           ...(hasIndexChanges ? { updateTime: new Date() } : {}),
@@ -564,7 +559,7 @@ export class DatasetDataOperation {
         await publishVectorChange({
           scope: { teamId, datasetId, collectionId },
           writingId,
-          retired: oldVectorIds,
+          retired: mongoData.vectorIds,
           retained: indexes.map((index) => index.dataId),
           tx
         });
@@ -602,7 +597,7 @@ export class DatasetDataOperation {
     imageUploadKeys
   }: UpdateDatasetDataSystemIndexesProps) {
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
-    const mongoData = await datasetDataRepo.findById({ id: String(dataId) });
+    const mongoData = await datasetDataRepo.findEditSnapshotById({ id: String(dataId) });
     if (!mongoData) return Promise.reject('Data not found');
     const teamId = String(mongoData.teamId);
     const datasetId = String(mongoData.datasetId);
@@ -665,8 +660,6 @@ export class DatasetDataOperation {
         ? () => false
         : (current, next) => current.text === next.text && current.type === next.type
     });
-    // insertVectorForPatch 会覆盖 update 项的 dataId，因此需先保留旧向量 id。
-    const deleteVectorIdList = this.indexOperation.getDeleteVectorIdList(patchResult);
     // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
     const updateTime = mongoData.updateTime === undefined ? new Date() : mongoData.updateTime;
     const isDataChanged = nextQ !== mongoData.q || nextA !== mongoData.a;
@@ -703,7 +696,7 @@ export class DatasetDataOperation {
             : {}),
           replaceAllIndexes: isFailed,
           nextIndexes,
-          expectedVectorIds: mongoData.indexes.map((index) => index.dataId),
+          expectedVectorIds: isFailed ? mongoData.vectorIds : mongoData.systemVectorIds,
           expectedUpdateTime:
             synonymContext || isFailed ? updateTime : (mongoData.updateTime ?? null),
           ...(isFailed ? { expectedIndexStatus: mongoData.indexStatus } : {}),
@@ -747,7 +740,7 @@ export class DatasetDataOperation {
         await publishVectorChange({
           scope: { teamId, datasetId, collectionId },
           writingId,
-          retired: deleteVectorIdList,
+          retired: isFailed ? mongoData.vectorIds : mongoData.systemVectorIds,
           retained: nextIndexes.map((index) => index.dataId),
           tx
         });
@@ -777,7 +770,7 @@ export class DatasetDataOperation {
     await this.commitDataWrite({
       tx,
       fn: async (activeTx) => {
-        const current = await injectRepo(DatasetDataRepoToken).findById({
+        const current = await injectRepo(DatasetDataRepoToken).findRebuildSnapshotById({
           id: String(data.id),
           tx: activeTx
         });
@@ -788,14 +781,6 @@ export class DatasetDataOperation {
           current.collectionId !== String(data.collectionId)
         )
           throw new Error('Dataset data scope changed');
-        // 详情读取会容忍历史坏索引；物理清理由原始 ID 决定，避免漏掉缺少 text 的旧行。
-        const [target] = await injectRepo(DatasetDataRepoToken).listVectorTargets({
-          dataId: String(data.id),
-          teamId: current.teamId,
-          datasetIds: [current.datasetId],
-          collectionIds: [current.collectionId],
-          tx: activeTx
-        });
         const inTraining = await touchDatasetTrainingRound(data, activeTx);
         await injectRepo(DatasetDataRepoToken).deleteById({ id: String(data.id), tx: activeTx });
 
@@ -816,7 +801,7 @@ export class DatasetDataOperation {
 
         await publishVectorChange({
           scope: current,
-          retired: target?.vectorIds,
+          retired: current.vectorIds,
           tx: activeTx
         });
         if (inTraining) await settleDatasetTrainingRoundAfterWrite(data, activeTx);

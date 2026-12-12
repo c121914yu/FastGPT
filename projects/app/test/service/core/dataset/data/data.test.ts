@@ -820,6 +820,38 @@ describe('Dataset data service', () => {
       saveSpy.mockRestore();
     });
 
+    it.each(['edit', 'delete'])(
+      'uses real references when a legacy row lacks text or dataId on %s',
+      async (mode) => {
+        const { data } = await createMongoData({
+          indexes: [{ type: DatasetDataIndexTypeEnum.custom, dataId: 'old-1', text: 'ok' }]
+        });
+        await connectionMongo.connection.collection('dataset_datas').updateOne(
+          { _id: data._id },
+          {
+            $set: {
+              indexes: [
+                { text: 'ok', dataId: 'old-1', type: DatasetDataIndexTypeEnum.custom },
+                { dataId: 'old-2' },
+                { text: 'missing id' }
+              ]
+            }
+          }
+        );
+        if (mode === 'delete') await deleteDatasetData(toDataItem(data));
+        else
+          await updateDatasetDataByIndexes({
+            dataId: String(data._id),
+            q: 'edited',
+            indexes: [],
+            model: embeddingModel
+          });
+        expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ idList: ['old-1', 'old-2'] })
+        );
+      }
+    );
+
     it('rejects a replaced vector snapshot even when both edits have the same timestamp', async () => {
       Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
       const previous = { type: DatasetDataIndexTypeEnum.custom, text: 'old', dataId: 'original' };
@@ -1952,32 +1984,34 @@ describe('Dataset data service', () => {
           }
         ]
       });
-      const updatePromise = updateDatasetDataSystemIndexes({
+      // 固定并发窗口，模拟另一条写入在快照读取后仅追加自定义索引。
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await updateOneDatasetDataDoc(
+          { _id: data._id },
+          {
+            $push: {
+              indexes: {
+                $each: [
+                  {
+                    type: DatasetDataIndexTypeEnum.custom,
+                    text: 'concurrent custom index',
+                    dataId: 'custom_concurrent'
+                  }
+                ],
+                $position: 0
+              }
+            }
+          }
+        );
+        return createMockVectorsResponse(inputs.map((input) => input.input));
+      });
+      await updateDatasetDataSystemIndexes({
         dataId: String(data._id),
         q: 'new question',
         a: '',
         model: embeddingModel,
         indexSize: 512
       });
-
-      await updateOneDatasetDataDoc(
-        { _id: data._id },
-        {
-          $push: {
-            indexes: {
-              $each: [
-                {
-                  type: DatasetDataIndexTypeEnum.custom,
-                  text: 'concurrent custom index',
-                  dataId: 'custom_concurrent'
-                }
-              ],
-              $position: 0
-            }
-          }
-        }
-      );
-      await updatePromise;
 
       const updatedData = await findDatasetDataDocById(data._id);
       expect(updatedData?.q).toBe('new question');
