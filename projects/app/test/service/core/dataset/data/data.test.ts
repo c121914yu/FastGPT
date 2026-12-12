@@ -78,7 +78,10 @@ import {
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { serviceEnv } from '@fastgpt/service/env';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex';
+import {
+  createDatasetDataIndex,
+  DatasetDataIndexOperation
+} from '@/service/core/dataset/data/dataIndex';
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
@@ -1967,75 +1970,109 @@ describe('Dataset data service', () => {
   });
 
   describe('updateDatasetDataSystemIndexes', () => {
-    it('should replace only default indexes and keep concurrently added custom indexes', async () => {
-      const { data } = await createMongoData({
-        q: 'old question',
-        a: '',
-        indexes: [
-          {
-            type: DatasetDataIndexTypeEnum.custom,
-            text: 'old custom index',
-            dataId: 'custom_old'
-          },
-          {
-            type: DatasetDataIndexTypeEnum.default,
-            text: 'old question',
-            dataId: 'default_old'
-          }
-        ]
-      });
-      // 固定并发窗口，模拟另一条写入在快照读取后仅追加自定义索引。
-      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await updateOneDatasetDataDoc(
-          { _id: data._id },
-          {
-            $push: {
-              indexes: {
-                $each: [
-                  {
-                    type: DatasetDataIndexTypeEnum.custom,
-                    text: 'concurrent custom index',
-                    dataId: 'custom_concurrent'
-                  }
-                ],
-                $position: 0
-              }
+    it.each([false, true])(
+      'merges manual additions committed during a system update (synonym %s)',
+      async (enabled) => {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: enabled });
+        const { data } = await createMongoData({
+          q: 'old question',
+          a: '',
+          indexes: [
+            {
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'old custom index',
+              dataId: 'custom_old'
+            },
+            {
+              type: DatasetDataIndexTypeEnum.default,
+              text: 'old question',
+              dataId: 'default_old'
             }
-          }
-        );
-        return createMockVectorsResponse(inputs.map((input) => input.input));
-      });
-      await updateDatasetDataSystemIndexes({
-        dataId: String(data._id),
-        q: 'new question',
-        a: '',
-        model: embeddingModel,
-        indexSize: 512
-      });
-
-      const updatedData = await findDatasetDataDocById(data._id);
-      expect(updatedData?.q).toBe('new question');
-      expect(updatedData?.indexes).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            type: DatasetDataIndexTypeEnum.custom,
-            text: 'old custom index',
-            dataId: 'custom_old'
-          }),
-          expect.objectContaining({
+          ]
+        });
+        // 在正文向量尚未生成时，通过真实入口先保存手工索引，连同修改时间一起提交。
+        mockVectorInsert.mockResolvedValueOnce({ insertIds: ['custom_concurrent'] });
+        mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+          await createDatasetDataIndex({
+            data: toDataItem(data),
             type: DatasetDataIndexTypeEnum.custom,
             text: 'concurrent custom index',
-            dataId: 'custom_concurrent'
-          }),
-          expect.objectContaining({
-            type: DatasetDataIndexTypeEnum.default,
-            text: 'new question'
-          })
-        ])
-      );
-      expect(
-        updatedData?.indexes.filter((index) => index.type === DatasetDataIndexTypeEnum.default)
-      ).toHaveLength(1);
+            model: embeddingModel
+          });
+          return createMockVectorsResponse(inputs.map((input) => input.input));
+        });
+        await updateDatasetDataSystemIndexes({
+          dataId: String(data._id),
+          q: 'new question',
+          a: '',
+          model: embeddingModel,
+          indexSize: 512
+        });
+
+        const updatedData = await findDatasetDataDocById(data._id);
+        expect(updatedData?.q).toBe('new question');
+        expect(updatedData?.indexes).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'old custom index',
+              dataId: 'custom_old'
+            }),
+            expect.objectContaining({
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'concurrent custom index',
+              dataId: 'custom_concurrent'
+            }),
+            expect.objectContaining({
+              type: DatasetDataIndexTypeEnum.default,
+              text: 'new question'
+            })
+          ])
+        );
+        expect(
+          updatedData?.indexes.filter((index) => index.type === DatasetDataIndexTypeEnum.default)
+        ).toHaveLength(1);
+        expect(mockVectorInsert).toHaveBeenCalledTimes(2);
+        expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ idList: ['default_old'] })
+        );
+        expect(
+          await connectionMongo.connection
+            .collection('vector_tasks')
+            .countDocuments({ collectionId: String(data.collectionId) })
+        ).toBe(0);
+      }
+    );
+
+    it.each([
+      { name: 'content', change: { q: 'a newer question' } },
+      { name: 'system vector', change: { 'indexes.0.dataId': 'new-system-id' } },
+      {
+        name: 'training state',
+        change: { indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending }
+      }
+    ])('rejects a concurrent $name change even with the same timestamp', async ({ change }) => {
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+      const { data } = await createMongoData({
+        indexes: [
+          { type: DatasetDataIndexTypeEnum.default, text: 'old question', dataId: 'default_old' }
+        ]
+      });
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await updateOneDatasetDataDoc({ _id: data._id }, { $set: change });
+        return createMockVectorsResponse(inputs.map((input) => input.input));
+      });
+      await expect(
+        updateDatasetDataSystemIndexes({
+          dataId: String(data._id),
+          q: 'edited',
+          a: '',
+          model: embeddingModel
+        })
+      ).rejects.toThrow('数据已变化');
+      expect(mockVectorInsert).toHaveBeenCalledTimes(1);
+      expect(mockVectorDelete).not.toHaveBeenCalled();
+      expect((await findDatasetDataDocById(data._id))?.q).not.toBe('edited');
     });
 
     it('should keep history unchanged when q and a do not change', async () => {

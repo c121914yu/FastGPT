@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import {
@@ -676,6 +677,32 @@ export class DatasetDataOperation {
         if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
+        // 手工新增会前插索引并更新分块时间。事务重试时也重新读取，只允许合并这类变化。
+        const current = await datasetDataRepo.findEditSnapshotById({ id: mongoData._id, tx });
+        if (!current) throw new Error('数据已变化，请重试索引更新');
+        const appendedCount = current.indexes.length - mongoData.indexes.length;
+        const additions = current.indexes.slice(0, Math.max(0, appendedCount));
+        const canMerge =
+          !isFailed &&
+          !isDocumentTraining &&
+          additions.length > 0 &&
+          additions.every((index) => !isDatasetDataSystemIndexType(index.type));
+        const expected = canMerge
+          ? {
+              ...mongoData,
+              updateTime: current.updateTime,
+              indexes: [...additions, ...mongoData.indexes],
+              vectorIds: [...additions.map((index) => index.dataId), ...mongoData.vectorIds]
+            }
+          : mongoData;
+        // 正文、历史、系统引用、训练状态等必须保持原样，包括时间戳相同的写入。
+        if (!isDeepStrictEqual(current, expected)) throw new Error('数据已变化，请重试索引更新');
+        const expectedTime = canMerge
+          ? (current.updateTime ?? null)
+          : synonymContext || isFailed
+            ? updateTime
+            : (mongoData.updateTime ?? null);
+
         const documentTraining =
           isDocumentTraining && (await touchDatasetTrainingRound(mongoData, tx));
         const modifiedCount = await datasetDataRepo.updateSystemIndexesAndContent({
@@ -688,7 +715,7 @@ export class DatasetDataOperation {
                   {
                     q: mongoData.q,
                     a: mongoData.a,
-                    updateTime
+                    updateTime: canMerge ? (current.updateTime ?? updateTime) : updateTime
                   },
                   ...(mongoData.history?.slice(0, 9) || [])
                 ]
@@ -697,8 +724,7 @@ export class DatasetDataOperation {
           replaceAllIndexes: isFailed,
           nextIndexes,
           expectedVectorIds: isFailed ? mongoData.vectorIds : mongoData.systemVectorIds,
-          expectedUpdateTime:
-            synonymContext || isFailed ? updateTime : (mongoData.updateTime ?? null),
+          expectedUpdateTime: expectedTime,
           ...(isFailed ? { expectedIndexStatus: mongoData.indexStatus } : {}),
           ...(isDocumentTraining ? { requireIndexError: true } : {}),
           ...(synonymContext || isFailed
@@ -726,9 +752,7 @@ export class DatasetDataOperation {
               indexes: isFailed
                 ? nextIndexes
                 : [
-                    ...mongoData.indexes.filter(
-                      (index) => !isDatasetDataSystemIndexType(index.type)
-                    ),
+                    ...current.indexes.filter((index) => !isDatasetDataSystemIndexType(index.type)),
                     ...nextIndexes
                   ]
             }
