@@ -27,7 +27,6 @@ Before running either manual task, verify that all App and Pro nodes (if deploye
 
 - **Compact legacy interactive messages and prune checkpoint memories** (`20261210_migrate_chat_interactive_checkpoints`). This optional task can run online during off-peak hours. It compacts legacy cards in `chatitems` and removes obsolete checkpoint and paused Agent data. **Unanswered cards from before V4.19 expire.** The task does not recreate active checkpoints in `chat_checkpoints`.
 - **Reconcile dataset vectors and stored files** (`20261213_reconcile_dataset_storage`). Back up your data first and verify that this MongoDB instance has exclusive use of the vector tables and S3 buckets. The task rebuilds missing text vectors and queues orphaned vectors for deletion. Your model provider may charge for these requests. The task directly deletes unreferenced Dataset files, chunk images, and chat attachments older than 24 hours after a second check. **File deletions cannot be rolled back automatically.**
-- **OceanBase schema migration.** With `DB_DIALECT=oceanbase`, set both `OCEANBASE_DB_URI` and `MONGODB_URI`. The app still requires a companion MongoDB instance and exits during startup if `MONGODB_URI` is missing. The app runs `20261208_0001_app_registrations` before initializing business services to create the `app_registrations` table. Make sure the database user can create tables. If startup fails, resolve the error in the startup logs and restart the app.
 
 ### Compatibility notes
 

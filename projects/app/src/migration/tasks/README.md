@@ -2,7 +2,7 @@
 
 任务按首次发布版本与稳定任务 ID 组织，目录规范为 `projects/app/src/migration/tasks/<version>/<YYYYMMDD>_<name>/`，并在 `projects/app/src/migration/registry.ts` 注册。
 
-> 注：v4.18.0 升级任务已随版本线清理；v4.19+ 仅通过升级注册表追加新版本任务。冷启动空实例首次读取 `defaultConfig.json` 初始化配置域的能力保留于 `packages/service/common/system/systemInstanceConfig/defaultConfig.ts`，在 App 启动阶段执行。
+> 注：v4.18.0 升级任务已随版本线清理；v4.19+ 仅通过升级注册表追加新版本任务。OceanBase 正式上线前，系统升级任务仅面向现网 MongoDB，不需要也不应包含任何 OceanBase 适配或升级内容。冷启动空实例首次读取 `defaultConfig.json` 初始化配置域的能力保留于 `packages/service/common/system/systemInstanceConfig/defaultConfig.ts`，在 App 启动阶段执行。
 
 ### v4.19.0
 
