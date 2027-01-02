@@ -23,7 +23,8 @@ description: 用户要求创建或更新 FastGPT PR，或显式调用 $fastgpt-p
 - [ ] **分支**　禁止在 `main` 或目标基线上开发，严禁直接推送 `upstream/main` 或目标基线。只从语义化工作分支推到已确认的个人 fork（通常为 `origin`）或指定 remote。
 - [ ] **工作区**　逐文件查 `git status --short --untracked-files=all`、`git diff` 和 `git diff --cached`。用 `git submodule status` 核对指针，检查 `pro` 工作区和未推送提交。
 - [ ] **提交历史**　拉取最新基线（默认 `git fetch upstream main`），用 `git log --oneline <merge-base>..HEAD` 和 `git diff --name-status <merge-base>..HEAD` 排查混入的提交与文件。
-- [ ] **单一目标**　按[前置规则](../fastgpt-pr-review/references/pre-rules.md)核对版本文档、需求和范围，不执行审查发布或关闭操作。独立需求分 PR，同一目标的必要配套和机械改动可一并提交。
+- [ ] **单一目标**　写清问题、预期行为和影响范围。独立需求分 PR，同一目标的必要配套和机械改动可一并提交。
+- [ ] **版本文档**　按基线[版本页面状态](../../doc/fastgpt-release-docs/references/writing.md#版本页面状态)核对升级文档。不得修改、删除或重命名已归档、已废弃或发布超过一个自然月的版本页。新增页和未发布的开发版除外。
 
 范围过大且混杂时列明路径并确认拆分方案。跨层大改动有独立合入边界时建议拆分。多个 PR 修改同一批文件时串行提审，前一个合入后再 rebase 下一个。
 

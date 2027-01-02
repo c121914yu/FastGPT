@@ -43,7 +43,7 @@ description: 仅在用户显式调用 `$fastgpt-oceanbase-adapt` 或 OceanBase �
 ## Stage 4：双引擎对拍与实库硬验
 
 1. 将来源 PR 中 `skipIf` 跳过 OB 的用例及历史 `*.mongo.test.ts` 融合解锁进双引擎 `repo.contract.test.ts`。
-2. 配置真实 `FASTGPT_TEST_OCEANBASE_URI` + `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 跑通：目标域双库契约测试 + SeekDB `EXPLAIN` 四门槛（§5.1）+ [对抗用例库](../fastgpt-pr-review/references/oceanbase-verify-cases.md) 适用项 + `schema-drift-guard`（涉 Pro 加 `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1`）+ `oceanbase-ttl-policies` + `package-exports`。
+2. 配置真实 `FASTGPT_TEST_OCEANBASE_URI` + `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 跑通：目标域双库契约测试 + SeekDB `EXPLAIN` 四门槛（§5.1）+ [对抗用例库](../../../code/oceanbase-verify-cases.md) 适用项 + `schema-drift-guard`（涉 Pro 加 `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1`）+ `oceanbase-ttl-policies` + `package-exports`。
 3. 跑通 `pnpm lint:diff`、`pnpm --filter @fastgpt/dal typecheck`、受影响应用 `typecheck`、`pnpm typecheck:test --diff`，并用 `git diff --name-status "$MERGE_BASE"..HEAD` 核对零 Mongo 改动；重跑 `pnpm --silent db:ob:inspect -- --gaps` 确认目标域缺口归零。
 
 ## Stage 5–6：独立 PR、专项审查与销项
@@ -51,6 +51,5 @@ description: 仅在用户显式调用 `$fastgpt-oceanbase-adapt` 或 OceanBase �
 只要求实现时交付已验证的本地差异。以下步骤分别按本次委托或可信流水线明确授予的权限执行。
 
 1. 按 `$fastgpt-pr-submit` 提独立 OB 适配 PR：关联全部来源 PR（`Refs #xxxx`），在「边界情况」按 [oceanbase.md §5.4](../../../code/oceanbase.md#54-oceanbase-dal-的-pr-验收口径) 写明 **OceanBase QA 验收口径**，验证段如实记录同提交双库与 SeekDB 实测证据。
-2. 用户或可信流水线显式调用时，执行 `$fastgpt-pr-review`（OceanBase 专项一审，高风险/新表/DDL/复杂并发按 §5.2 触发隔离实库二审）收敛至 `pass`。
-   未触发审查时报告待审状态，不推断为通过。
+2. 核对当前提交的流水线审查结果。按 [OceanBase §5.2](../../../code/oceanbase.md#52-审查触发条件一审输出与二审分工) 处理专项审查意见，确认通过后再销项。缺少结论时报告待审状态。
 3. 获得销项授权后按上方「扫描结果与销项协议」逐项确认，再关闭对应排期单。来源 PR 或 Issue 的全部待办均已完成时才移除其追踪标签。
