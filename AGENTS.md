@@ -100,6 +100,7 @@ FastGPT 使用 pnpm workspaces。Node.js 和 pnpm 版本见 [package.json](./pac
 | 盘点、编写、修改或合并业务验收用例 | [设计与维护业务用例](./.agents/skills/system/fastgpt-test-design/SKILL.md)，仅盘点时列出差异，不改写 [.agents/test/](./.agents/test/)。维护用例默认不执行。 |
 | 执行或复测已有业务用例 | [执行业务验收](./.agents/skills/system/fastgpt-test-run/SKILL.md)，交付执行证据和 HTML 报告。 |
 | 有私有测试仓权限的内部开发者显式调用 | [跨功能回归](./.agents/skills/system/fastgpt-test-regression/SKILL.md)，由主仓入口核对私有测试仓权限，再按改动范围验证。常规单测和业务验收不触发。 |
+| 自审自己的实现、提交前检查本次改动 | [改动自审](./.agents/skills/system/fastgpt-self-review/SKILL.md)，按指定范围只读检查并在当前对话交付结论。仅提交或审查他人改动时不触发。 |
 | 创建或更新 PR | [提交 PR](./.agents/skills/system/fastgpt-pr-submit/SKILL.md)，验证最终差异，推送后回读 PR。 |
 | 新方案交付前自审、评估已有技术方案或比较候选技术路线 | [技术方案审查](./.agents/skills/system/fastgpt-design-review/SKILL.md)，只评估既定目标下的技术可行性与取舍。 |
 | 回补已合入的 PR 到指定维护分支 | [回补 PR](./.agents/skills/system/fastgpt-pr-backport/SKILL.md)，区分本地准备、推送维护分支、创建及合入文档 PR。缺少源 PR 或目标分支时不切换分支。 |

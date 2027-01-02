@@ -1,0 +1,4 @@
+interface:
+  display_name: "FastGPT 改动自审"
+  short_description: "只读审查自己的本地改动，核对方案、行为、规范和测试证据"
+  default_prompt: "使用 $fastgpt-self-review 审查我这次的改动，按风险列出问题、依据和未验证项。只给本地结论，不修改文件。"
